@@ -275,7 +275,7 @@ function dev-guest() {
 function usage() {
 	echo 'Usage: ./install.sh COMMAND'
 	echo 'COMMAND:'
-	echo "  install             install the extension in the user's home directory"
+	echo "  install             build and install the extension in the user's home directory"
 	echo '                      under ~/.local'
 	echo '  build               Creates a zip file of the extension'
 	echo '  update-po           Update po files to match source files'
@@ -283,18 +283,17 @@ function usage() {
 	echo '  log                 show extension logs (live)'
 	echo '  clear-old-po        clear *.po~'
 	echo '  enable              enable extension'
-	echo '  install-enable      install and enable'
+	echo '  install-enable      build, install and enable'
 	echo '  compile-preferences compile schema file (test)'
 }
 
 case "$1" in
 	"install" )
-		install
+		build && install
 	;;
 
 	"install-enable" )
-		install
-		enable
+		build && install && enable
 	;;
 
 	"build" )
