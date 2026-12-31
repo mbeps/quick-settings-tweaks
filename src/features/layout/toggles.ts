@@ -16,6 +16,7 @@ import { FeatureBase, type SettingLoader } from "../../libs/shell/feature.js";
 import { Drag } from "../../libs/shell/gesture.js";
 import { QuickSettingsToggleTracker } from "../../libs/shell/quickSettingsUtils.js";
 import { ToggleOrderItem } from "../../libs/types/toggleOrderItem.js";
+import { TogglesEditController } from "./togglesEdit.js";
 
 const PAGE_TRANSITION_MS = 220;
 const WHEEL_COOLDOWN_US = 120_000;
@@ -286,6 +287,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 
 	/** Tracker monitoring `Global.QuickSettingsGrid` toggle additions and visibility changes. */
 	tracker: QuickSettingsToggleTracker | null = null;
+	private editController: TogglesEditController | null = null;
 	private paginationBar: TogglesPaginationBar | null = null;
 	private pages: PaginatedToggle[][] = [];
 	private inactiveToggles: PaginatedToggle[] = [];
@@ -324,6 +326,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 	 * Reorders toggles when ordering is enabled and triggers grid relayout when paginated.
 	 */
 	onUpdate(): void {
+		if (this.editController?.isEditing) return;
 		if (this.enabled) {
 			this.reorderToggles();
 		}
@@ -369,6 +372,20 @@ export class TogglesLayoutFeature extends FeatureBase {
 	 * Starts the toggle tracker and pagination hooks when enabled.
 	 */
 	override onLoad(): void {
+		this.editController = new TogglesEditController(
+			this.maid,
+			() => this.order,
+			(isEditing) => {
+				if (this.paginationBar) {
+					this.paginationBar.visible = !isEditing && this.pages.length > 1;
+				}
+				if (isEditing) {
+					this.resetDragState();
+				}
+			},
+		);
+		this.editController.installButton();
+
 		if (!this.enabled && !this.paginationEnabled) return;
 
 		if (this.paginationEnabled) {
@@ -385,6 +402,10 @@ export class TogglesLayoutFeature extends FeatureBase {
 	 * Unloads the toggle tracker and restores all paginated toggles.
 	 */
 	override onUnload(): void {
+		if (this.editController) {
+			this.editController.dispose();
+			this.editController = null;
+		}
 		if (this.tracker) {
 			this.tracker.unload();
 			this.tracker = null;
@@ -608,7 +629,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 				continue;
 			}
 			if (this.isPaginatedToggle(layout, container, child)) {
-				if (!activeSet.has(child)) continue;
+				if (!this.editController?.isEditing && !activeSet.has(child)) continue;
 			}
 
 			const colSpan = layout._getColSpan(container, child);
@@ -635,7 +656,9 @@ export class TogglesLayoutFeature extends FeatureBase {
 		minHeight: number,
 		natHeight: number,
 	): [number, number] {
-		if (this.pages.length <= 1) return [minHeight, natHeight];
+		if (this.pages.length <= 1 || this.editController?.isEditing) {
+			return [minHeight, natHeight];
+		}
 
 		const rows = layout._getRows(container);
 		const activeToggleRows = rows.filter((row) => this.toggleRows.has(row));
@@ -660,7 +683,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 	 * Returns whether custom paginated allocation should run instead of upstream allocation.
 	 */
 	shouldPaginateAllocate(): boolean {
-		return this.pages.length > 1;
+		return this.pages.length > 1 && !this.editController?.isEditing;
 	}
 
 	/**
@@ -1161,7 +1184,11 @@ export class TogglesLayoutFeature extends FeatureBase {
 	): boolean {
 		const activeMenu = (Global.QuickSettingsMenu as unknown as ActiveMenuHost)
 			._activeMenu;
-		if (this.pages.length <= 1 || activeMenu?.isOpen) {
+		if (
+			this.editController?.isEditing ||
+			this.pages.length <= 1 ||
+			activeMenu?.isOpen
+		) {
 			if (this.pressCoords !== null) {
 				this.cancelDrag();
 			}

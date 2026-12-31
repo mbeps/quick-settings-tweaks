@@ -1,0 +1,95 @@
+/* Quick Settings tile Edit Mode */
+
+.QSTWEAKS-edit-button {
+	transition-duration: 150ms;
+
+	&.active,
+	&:checked {
+		background-color: -st-accent-color;
+		color: -st-accent-fg-color;
+	}
+}
+
+.QSTWEAKS-edit-tile {
+	opacity: 0.96;
+}
+
+.QSTWEAKS-edit-drag-placeholder {
+	opacity: 0.28;
+	border: 1px dashed rgba(255, 255, 255, 0.55);
+}
+
+.QSTWEAKS-edit-drag-ghost {
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+	border: 1px solid rgba(255, 255, 255, 0.22);
+
+	&:checked {
+		background-color: -st-accent-color;
+		color: -st-accent-fg-color;
+		border-color: rgba(255, 255, 255, 0.35);
+	}
+}
+
+.QSTWEAKS-edit-remove-badge {
+	min-width: 20px;
+	min-height: 20px;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: #c01c28;
+	color: #ffffff;
+	border: 1px solid rgba(255, 255, 255, 0.35);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+	transition-duration: 120ms;
+
+	&:hover {
+		background-color: #e01b24;
+	}
+
+	StIcon {
+		icon-size: 12px;
+	}
+}
+
+.QSTWEAKS-edit-tray {
+	spacing: 8px;
+	padding-top: 10px;
+	margin-top: 6px;
+	border-top-width: 1px;
+	border-top-color: rgba(255, 255, 255, 0.14);
+}
+
+.QSTWEAKS-edit-tray-title {
+	font-weight: bold;
+	font-size: 0.85em;
+	opacity: 0.78;
+}
+
+.QSTWEAKS-edit-tray-empty {
+	font-size: 0.82em;
+	opacity: 0.55;
+}
+
+.QSTWEAKS-edit-tray-list {
+	spacing: 6px;
+}
+
+.QSTWEAKS-edit-tray-chip {
+	padding: 4px 10px;
+	border-radius: 999px;
+	background-color: rgba(255, 255, 255, 0.1);
+	transition-duration: 120ms;
+
+	&:hover {
+		background-color: rgba(255, 255, 255, 0.18);
+	}
+
+	StBoxLayout {
+		spacing: 6px;
+	}
+
+	StIcon {
+		icon-size: 14px;
+	}
+}
