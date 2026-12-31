@@ -27,7 +27,30 @@ type HiddenEntry = {
 	label: string;
 };
 
+/**
+ * Bridge connecting `TogglesEditController` to `TogglesLayoutFeature`'s pagination state.
+ */
+export type EditPaginationBridge = {
+	isPaginated: () => boolean;
+	getCurrentPage: () => number;
+	getPageCount: () => number;
+	getMaxPerPage: () => number;
+	getWrapAround: () => boolean;
+	getOrientation: () => "vertical" | "horizontal";
+	getActivePageToggles: () => EditableToggle[];
+	getToggleRegionBounds: () => {
+		x1: number;
+		y1: number;
+		x2: number;
+		y2: number;
+	} | null;
+	setPage: (page: number) => void;
+	refreshPagination: () => void;
+};
+
 const SWAP_COOLDOWN_US = 100_000;
+const EDGE_PAGE_DWELL_MS = 550;
+const EDGE_TRIGGER_PX = 28;
 const FLIP_DURATION_MS = 160;
 const GHOST_LIFT_SCALE = 1.04;
 const GHOST_LIFT_MS = 100;
@@ -192,6 +215,7 @@ export class TogglesEditController {
 	private maid: Maid;
 	private getOrder: () => ToggleOrderItem[];
 	private onEditStateChanged: (isEditing: boolean) => void;
+	private pagination: EditPaginationBridge | null;
 
 	private editButton: St.Button | null = null;
 	private badgeOverlay: St.Widget | null = null;
@@ -208,6 +232,8 @@ export class TogglesEditController {
 	private hiddenEntries: HiddenEntry[] = [];
 	private badges = new Map<EditableToggle, St.Button>();
 	private repositionIdleId: number | null = null;
+	private edgePageTimeoutId: number | null = null;
+	private edgePageDelta = 0;
 
 	// Drag-and-drop state
 	private pressCoords: [number, number] | null = null;
@@ -226,14 +252,24 @@ export class TogglesEditController {
 		maid: Maid,
 		getOrder: () => ToggleOrderItem[],
 		onEditStateChanged: (isEditing: boolean) => void,
+		pagination?: EditPaginationBridge,
 	) {
 		this.maid = maid;
 		this.getOrder = getOrder;
 		this.onEditStateChanged = onEditStateChanged;
+		this.pagination = pagination ?? null;
 	}
 
 	get isEditing(): boolean {
 		return this._isEditing;
+	}
+
+	/**
+	 * Refreshes visible remove badges when the active pagination page changes during edit mode.
+	 */
+	onPageChanged(): void {
+		if (!this._isEditing || this.dragActive) return;
+		this.scheduleRepositionBadges();
 	}
 
 	/**
@@ -397,11 +433,14 @@ export class TogglesEditController {
 		this.editSignalIds = [];
 
 		this.restoreAllActions();
+		const isPaginated = this.pagination?.isPaginated() ?? false;
 		for (const toggle of this.activeToggles) {
 			toggle.remove_all_transitions();
 			toggle.translation_x = 0;
 			toggle.translation_y = 0;
-			toggle.opacity = 255;
+			if (!isPaginated) {
+				toggle.opacity = 255;
+			}
 			toggle.remove_style_class_name("QSTWEAKS-edit-tile");
 			toggle.remove_style_class_name("QSTWEAKS-edit-drag-placeholder");
 		}
@@ -433,12 +472,14 @@ export class TogglesEditController {
 	}
 
 	private prepareTileForEditing(toggle: EditableToggle): void {
-		toggle.remove_all_transitions();
-		toggle.remove_clip();
-		toggle.opacity = 255;
-		toggle.reactive = true;
-		toggle.translation_x = 0;
-		toggle.translation_y = 0;
+		if (!this.pagination?.isPaginated()) {
+			toggle.remove_all_transitions();
+			toggle.remove_clip();
+			toggle.opacity = 255;
+			toggle.reactive = true;
+			toggle.translation_x = 0;
+			toggle.translation_y = 0;
+		}
 		toggle.add_style_class_name("QSTWEAKS-edit-tile");
 		toggle.remove_style_pseudo_class("active");
 		toggle.remove_style_pseudo_class("focus");
@@ -540,8 +581,11 @@ export class TogglesEditController {
 	private repositionBadgesNow(): void {
 		if (!this._isEditing || !this.badgeOverlay || this.dragActive) return;
 		const [ox, oy] = Global.QuickSettingsMenu.actor.get_transformed_position();
+		const activePageSet = this.pagination?.isPaginated()
+			? new Set(this.pagination.getActivePageToggles())
+			: null;
 		for (const [toggle, badge] of this.badges) {
-			if (!toggle.visible) {
+			if (!toggle.visible || (activePageSet && !activePageSet.has(toggle))) {
 				badge.visible = false;
 				continue;
 			}
@@ -613,6 +657,7 @@ export class TogglesEditController {
 
 		this.rebuildBadges();
 		this.rebuildHiddenTray();
+		this.pagination?.refreshPagination();
 		Global.QuickSettingsGrid.queue_relayout();
 	}
 
@@ -632,6 +677,11 @@ export class TogglesEditController {
 			}
 		}
 
+		this.pagination?.refreshPagination();
+		if (entry.toggle && this.pagination?.isPaginated()) {
+			const lastPage = Math.max(0, this.pagination.getPageCount() - 1);
+			this.pagination.setPage(lastPage);
+		}
 		this.rebuildBadges();
 		this.rebuildHiddenTray();
 		Global.QuickSettingsGrid.queue_relayout();
@@ -663,9 +713,13 @@ export class TogglesEditController {
 		const [gx, gy] = Global.QuickSettingsGrid.get_transformed_position();
 		const lx = x - gx;
 		const ly = y - gy;
-		for (const toggle of this.activeToggles) {
+		const candidates = this.pagination?.isPaginated()
+			? this.pagination.getActivePageToggles()
+			: this.activeToggles;
+		for (const toggle of candidates) {
 			if (!toggle.visible) continue;
 			const alloc = toggle.get_allocation_box();
+			if (alloc.x2 <= alloc.x1 || alloc.y2 <= alloc.y1) continue;
 			if (lx >= alloc.x1 && lx <= alloc.x2 && ly >= alloc.y1 && ly <= alloc.y2) {
 				return toggle;
 			}
@@ -798,6 +852,7 @@ export class TogglesEditController {
 		}
 
 		this.positionGhost(x, y);
+		this.updateEdgePaging(x, y);
 
 		const hovered = this.findToggleByAllocation(x, y);
 		if (hovered && hovered !== this.draggingToggle) {
@@ -810,11 +865,125 @@ export class TogglesEditController {
 		return Clutter.EVENT_STOP;
 	}
 
+	private clearEdgePageTimer(): void {
+		if (this.edgePageTimeoutId !== null) {
+			GLib.source_remove(this.edgePageTimeoutId);
+			this.edgePageTimeoutId = null;
+		}
+		this.edgePageDelta = 0;
+	}
+
+	/**
+	 * Auto-flips to the previous/next pagination page when dragging near the grid edge.
+	 */
+	private updateEdgePaging(pointerX: number, pointerY: number): void {
+		const pag = this.pagination;
+		if (!pag || !pag.isPaginated() || pag.getPageCount() <= 1) {
+			this.clearEdgePageTimer();
+			return;
+		}
+		const bounds = pag.getToggleRegionBounds();
+		if (!bounds) {
+			this.clearEdgePageTimer();
+			return;
+		}
+
+		const isVertical = pag.getOrientation() === "vertical";
+		let delta = 0;
+		if (isVertical) {
+			if (pointerY <= bounds.y1 + EDGE_TRIGGER_PX) delta = -1;
+			else if (pointerY >= bounds.y2 - EDGE_TRIGGER_PX) delta = 1;
+		} else {
+			if (pointerX <= bounds.x1 + EDGE_TRIGGER_PX) delta = -1;
+			else if (pointerX >= bounds.x2 - EDGE_TRIGGER_PX) delta = 1;
+		}
+
+		const current = pag.getCurrentPage();
+		const count = pag.getPageCount();
+		const canMove =
+			delta !== 0 &&
+			(pag.getWrapAround() ||
+				(delta > 0 && current < count - 1) ||
+				(delta < 0 && current > 0));
+		if (!canMove) {
+			this.clearEdgePageTimer();
+			return;
+		}
+		if (this.edgePageDelta === delta && this.edgePageTimeoutId !== null) {
+			return;
+		}
+
+		this.clearEdgePageTimer();
+		this.edgePageDelta = delta;
+		this.edgePageTimeoutId = GLib.timeout_add(
+			GLib.PRIORITY_DEFAULT,
+			EDGE_PAGE_DWELL_MS,
+			() => {
+				this.edgePageTimeoutId = null;
+				const step = this.edgePageDelta;
+				this.edgePageDelta = 0;
+				if (!this._isEditing || !this.dragActive || !this.draggingToggle) {
+					return GLib.SOURCE_REMOVE;
+				}
+				this.moveDraggedToggleToPage(step);
+				return GLib.SOURCE_REMOVE;
+			},
+		);
+	}
+
+	private moveDraggedToggleToPage(delta: number): void {
+		const pag = this.pagination;
+		const source = this.draggingToggle;
+		if (!pag || !source) return;
+
+		const count = pag.getPageCount();
+		if (count <= 1) return;
+		let targetPage = pag.getCurrentPage() + delta;
+		if (pag.getWrapAround()) {
+			targetPage = ((targetPage % count) + count) % count;
+		} else {
+			targetPage = Math.max(0, Math.min(targetPage, count - 1));
+		}
+		if (targetPage === pag.getCurrentPage()) return;
+
+		const fromIdx = this.activeToggles.indexOf(source);
+		if (fromIdx === -1) return;
+		const maxPerPage = pag.getMaxPerPage();
+		const rawTargetIdx =
+			delta > 0
+				? targetPage * maxPerPage
+				: (targetPage + 1) * maxPerPage - 1;
+		const targetIdx = Math.max(
+			0,
+			Math.min(rawTargetIdx, this.activeToggles.length - 1),
+		);
+
+		this.clearFlipConnections();
+		this.activeToggles.splice(fromIdx, 1);
+		this.activeToggles.splice(targetIdx, 0, source);
+		this.syncGridChildOrder();
+
+		this.dirty = true;
+		pag.refreshPagination();
+		pag.setPage(targetPage);
+		Global.QuickSettingsGrid.queue_relayout();
+	}
+
+	private syncGridChildOrder(): void {
+		const grid = Global.QuickSettingsGrid;
+		let last: EditableToggle | null = null;
+		for (const toggle of this.activeToggles) {
+			if (last) grid.set_child_above_sibling(toggle, last);
+			last = toggle;
+		}
+	}
+
 	private finishDrag(): boolean {
 		const wasDrag = this.dragActive;
 		const source = this.draggingToggle;
 		const ghost = this.dragGhost;
 
+		this.clearEdgePageTimer();
 		this.pressCoords = null;
 		this.draggingToggle = null;
 		this.dragGhost = null;
@@ -880,6 +1049,7 @@ export class TogglesEditController {
 	}
 
 	private clearDragState(): void {
+		this.clearEdgePageTimer();
 		if (this.dragGhost) {
 			this.dragGhost.remove_all_transitions();
 			this.dragGhost.destroy();
@@ -888,6 +1058,7 @@ export class TogglesEditController {
 		this.draggingToggle?.remove_style_class_name(
 			"QSTWEAKS-edit-drag-placeholder",
 		);
+		this.clearEdgePageTimer();
 		this.pressCoords = null;
 		this.draggingToggle = null;
 		this.dragActive = false;
@@ -919,9 +1090,14 @@ export class TogglesEditController {
 		if (fromIdx === -1 || toIdx === -1) return;
 
 		this.clearFlipConnections();
+		const visibleSet = this.pagination?.isPaginated()
+			? new Set(this.pagination.getActivePageToggles())
+			: null;
 		const oldPositions = new Map<EditableToggle, [number, number]>();
 		for (const toggle of this.activeToggles) {
-			if (toggle === source) continue;
+			if (toggle === source || (visibleSet && !visibleSet.has(toggle))) {
+				continue;
+			}
 			const alloc = toggle.get_allocation_box();
 			oldPositions.set(toggle, [
 				alloc.x1 + toggle.translation_x,
@@ -931,13 +1107,7 @@ export class TogglesEditController {
 
 		this.activeToggles.splice(fromIdx, 1);
 		this.activeToggles.splice(toIdx, 0, source);
-
-		const grid = Global.QuickSettingsGrid;
-		let last: EditableToggle | null = null;
-		for (const toggle of this.activeToggles) {
-			if (last) grid.set_child_above_sibling(toggle, last);
-			last = toggle;
-		}
+		this.syncGridChildOrder();
 
 		for (const [toggle, [oldX, oldY]] of oldPositions) {
 			const id = toggle.connect("notify::allocation", () => {
@@ -964,7 +1134,8 @@ export class TogglesEditController {
 		}
 
 		this.dirty = true;
-		grid.queue_relayout();
+		this.pagination?.refreshPagination();
+		Global.QuickSettingsGrid.queue_relayout();
 	}
 
 	private persistChanges(

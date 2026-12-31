@@ -376,12 +376,26 @@ export class TogglesLayoutFeature extends FeatureBase {
 			this.maid,
 			() => this.order,
 			(isEditing) => {
-				if (this.paginationBar) {
-					this.paginationBar.visible = !isEditing && this.pages.length > 1;
-				}
 				if (isEditing) {
 					this.resetDragState();
 				}
+			},
+			{
+				isPaginated: () => this.paginationEnabled && this.pages.length > 1,
+				getCurrentPage: () => this.currentPage,
+				getPageCount: () => this.pages.length,
+				getMaxPerPage: () => this.maxPerPage,
+				getWrapAround: () => this.wrapAround,
+				getOrientation: () => this.orientation,
+				getActivePageToggles: () => this.pages[this.currentPage] ?? [],
+				getToggleRegionBounds: () => this.getToggleRegionStageBounds(),
+				setPage: (page) => this.setPage(page, false),
+				refreshPagination: () => {
+					if (!this.paginationEnabled) return;
+					const layout = Global.QuickSettingsGrid
+						.layout_manager as QuickSettingsLayout;
+					this.computePages(layout, Global.QuickSettingsGrid);
+				},
 			},
 		);
 		this.editController.installButton();
@@ -629,7 +643,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 				continue;
 			}
 			if (this.isPaginatedToggle(layout, container, child)) {
-				if (!this.editController?.isEditing && !activeSet.has(child)) continue;
+				if (!activeSet.has(child)) continue;
 			}
 
 			const colSpan = layout._getColSpan(container, child);
@@ -656,9 +670,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 		minHeight: number,
 		natHeight: number,
 	): [number, number] {
-		if (this.pages.length <= 1 || this.editController?.isEditing) {
-			return [minHeight, natHeight];
-		}
+		if (this.pages.length <= 1) return [minHeight, natHeight];
 
 		const rows = layout._getRows(container);
 		const activeToggleRows = rows.filter((row) => this.toggleRows.has(row));
@@ -683,7 +695,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 	 * Returns whether custom paginated allocation should run instead of upstream allocation.
 	 */
 	shouldPaginateAllocate(): boolean {
-		return this.pages.length > 1 && !this.editController?.isEditing;
+		return this.pages.length > 1;
 	}
 
 	/**
@@ -904,8 +916,9 @@ export class TogglesLayoutFeature extends FeatureBase {
 		this.currentPage = clamped;
 		this.paginationBar?.sync(this.currentPage, nPages, this.wrapAround);
 		Global.QuickSettingsGrid.queue_relayout();
+		this.editController?.onPageChanged();
 
-		if (!animate) {
+		if (!animate || this.editController?.isEditing) {
 			this.snapActiveToggles();
 			return;
 		}
@@ -1184,11 +1197,7 @@ export class TogglesLayoutFeature extends FeatureBase {
 	): boolean {
 		const activeMenu = (Global.QuickSettingsMenu as unknown as ActiveMenuHost)
 			._activeMenu;
-		if (
-			this.editController?.isEditing ||
-			this.pages.length <= 1 ||
-			activeMenu?.isOpen
-		) {
+		if (this.pages.length <= 1 || activeMenu?.isOpen) {
 			if (this.pressCoords !== null) {
 				this.cancelDrag();
 			}
@@ -1203,6 +1212,13 @@ export class TogglesLayoutFeature extends FeatureBase {
 				return Clutter.EVENT_PROPAGATE;
 			}
 			return this.handleScrollEvent(event);
+		}
+
+		if (this.editController?.isEditing) {
+			if (this.pressCoords !== null) {
+				this.cancelDrag();
+			}
+			return Clutter.EVENT_PROPAGATE;
 		}
 
 		if (
